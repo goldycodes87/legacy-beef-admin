@@ -1174,6 +1174,117 @@ export async function checkSmsDelivery(input?: { customer?: string; limit?: numb
   };
 }
 
+/**
+ * The ranch number's call history, straight from Twilio's call log — nothing
+ * is stored on our side. The number forwards to Grant's cell, so his phone
+ * only ever shows the ranch number; this answers "who actually called?".
+ * Callers are matched to customers by phone, like the SMS threads are.
+ */
+export async function callLog(input?: { days?: number; limit?: number }): Promise<Json> {
+  const sid = process.env.TWILIO_ACCOUNT_SID;
+  const token = process.env.TWILIO_AUTH_TOKEN;
+  const ranchNumber = process.env.TWILIO_FROM_NUMBER;
+  if (!sid || !token || !ranchNumber) {
+    return { error: 'Twilio is not configured, so the call log cannot be read.' };
+  }
+
+  const days = Math.min(Math.max(Math.round(input?.days ?? 7), 1), 90);
+  const limit = Math.min(Math.max(Math.round(input?.limit ?? 25), 1), 50);
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const auth = Buffer.from(`${sid}:${token}`).toString('base64');
+  const base = `https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls.json`;
+
+  // Inbound calls TO the ranch number. The forwarded leg to Grant's cell is a
+  // child call; its status says whether he actually picked up.
+  const res = await fetch(
+    `${base}?To=${encodeURIComponent(ranchNumber)}&StartTime%3E=${since}&PageSize=${limit}`,
+    { headers: { Authorization: `Basic ${auth}` } }
+  );
+  if (!res.ok) {
+    return { error: `Twilio call log request failed (${res.status}).` };
+  }
+  const data = (await res.json()) as {
+    calls?: Array<{
+      sid: string;
+      from: string;
+      from_formatted?: string;
+      status: string;
+      start_time: string;
+      duration: string | null;
+    }>;
+  };
+  const calls = data.calls || [];
+  if (calls.length === 0) {
+    return { calls: [], note: `No calls to the ranch number in the last ${days} day(s).` };
+  }
+
+  // The forward legs (parent_call_sid points back at the inbound call).
+  const legByParent: Record<string, { status: string; duration: number }> = {};
+  const adminCell = process.env.ADMIN_SMS_TO;
+  if (adminCell) {
+    try {
+      const legRes = await fetch(
+        `${base}?To=${encodeURIComponent(adminCell)}&StartTime%3E=${since}&PageSize=100`,
+        { headers: { Authorization: `Basic ${auth}` } }
+      );
+      if (legRes.ok) {
+        const legData = (await legRes.json()) as {
+          calls?: Array<{ parent_call_sid?: string | null; status: string; duration: string | null }>;
+        };
+        for (const leg of legData.calls || []) {
+          if (leg.parent_call_sid) {
+            legByParent[leg.parent_call_sid] = {
+              status: leg.status,
+              duration: Number(leg.duration) || 0,
+            };
+          }
+        }
+      }
+    } catch {
+      // The forward legs are a nicety — the inbound list stands on its own.
+    }
+  }
+
+  const supabase = getSupabaseAdmin();
+  const { data: customers } = await supabase
+    .from('customers')
+    .select('name, phone')
+    .not('phone', 'is', null);
+  const nameByPhone: Record<string, string> = {};
+  for (const c of customers || []) {
+    nameByPhone[String(c.phone || '').replace(/[^\d]/g, '').replace(/^1(?=\d{10}$)/, '')] = c.name;
+  }
+
+  const rows = calls.map((c) => {
+    const digits = String(c.from || '').replace(/[^\d]/g, '').replace(/^1(?=\d{10}$)/, '');
+    const leg = legByParent[c.sid];
+    const durationSec = Number(c.duration) || 0;
+    const answered = leg
+      ? leg.status === 'completed' && leg.duration > 0
+      : c.status === 'completed' && durationSec > 25; // heuristic without a forward leg
+    return {
+      who: nameByPhone[digits] || `unknown caller (${c.from_formatted || c.from})`,
+      number: c.from_formatted || c.from,
+      when: new Date(c.start_time).toLocaleString('en-US', {
+        timeZone: 'America/Denver',
+        weekday: 'short', month: 'short', day: 'numeric',
+        hour: 'numeric', minute: '2-digit',
+      }),
+      duration_seconds: durationSec,
+      call_status: c.status,
+      answered: answered ? 'yes' : leg ? `no (forward leg: ${leg.status})` : 'probably not',
+    };
+  });
+
+  return {
+    calls: rows,
+    note:
+      `Inbound calls to the ranch number, last ${days} day(s), newest first (Mountain time). ` +
+      '"answered" comes from the forwarded leg to Grant\'s cell when Twilio shows one; ' +
+      'otherwise a short duration usually means it rang out or hit voicemail.',
+  };
+}
+
 // ─── Finances (the Financials tab) ───────────────────────────────────────────
 
 const ANIMAL_COST_TYPES = ['purchase', 'feed', 'butcher', 'other'];

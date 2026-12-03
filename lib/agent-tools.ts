@@ -25,6 +25,7 @@ import {
   listWaitlist,
   updateWaitlistEntry,
   customerTexts,
+  callLog,
   createCustomer,
   schedulePickup,
   reschedulePickup,
@@ -623,6 +624,19 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
     input_schema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
+    name: 'call_log',
+    description:
+      "Recent inbound calls to the ranch number from Twilio's call log — who called (matched to customers by phone), when (Mountain time), how long, and whether the forwarded call to Grant's cell was answered. Use when Grant asks who called or missed a call — his phone only shows the ranch number on forwarded calls.",
+    input_schema: {
+      type: 'object',
+      properties: {
+        days: { type: 'number', description: 'How many days back to look (default 7, max 90)' },
+        limit: { type: 'number', description: 'How many calls (default 25, max 50)' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'check_sms_delivery',
     description:
       "The SMS delivery log: what the carrier reported about our outbound texts (sent / delivered / undelivered / failed, with error codes). Use when Grant asks whether a text actually arrived. Tracking began 2026-10-31 — no row for an older text proves nothing.",
@@ -1057,6 +1071,8 @@ export async function executeTool(name: string, input: unknown): Promise<Json> {
         return await createCustomer(input as Parameters<typeof createCustomer>[0]);
       case 'customer_texts':
         return await customerTexts();
+      case 'call_log':
+        return await callLog(input as Parameters<typeof callLog>[0]);
       case 'upcoming_pickups':
         return await upcomingPickups();
       case 'check_sms_delivery':
