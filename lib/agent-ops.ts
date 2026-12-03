@@ -1251,6 +1251,20 @@ export async function callLog(input?: { days?: number; limit?: number }): Promis
     .select('name, phone')
     .not('phone', 'is', null);
   const nameByPhone: Record<string, string> = {};
+  // Waitlist signups fill in after customers, so a customer match always wins.
+  const { data: waitlisted } = await supabase
+    .from('waitlist')
+    .select('customer_name, phone, animal_type, size_preference')
+    .eq('status', 'waiting')
+    .not('phone', 'is', null);
+  for (const w of waitlisted || []) {
+    const digits = String(w.phone || '').replace(/[^\d]/g, '').replace(/^1(?=\d{10}$)/, '');
+    if (digits.length !== 10) continue;
+    const type = w.animal_type === 'any' ? '' : String(w.animal_type || '').replace('_', '-');
+    const size = w.size_preference === 'any' ? '' : w.size_preference;
+    const wants = [type, size].filter(Boolean).join(' ');
+    nameByPhone[digits] = `${w.customer_name} (on the waitlist${wants ? ` for ${wants}` : ''})`;
+  }
   for (const c of customers || []) {
     nameByPhone[String(c.phone || '').replace(/[^\d]/g, '').replace(/^1(?=\d{10}$)/, '')] = c.name;
   }

@@ -626,7 +626,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: 'call_log',
     description:
-      "Recent inbound calls to the ranch number from Twilio's call log — who called (matched to customers by phone), when (Mountain time), how long, and whether the forwarded call to Grant's cell was answered. Use when Grant asks who called or missed a call — his phone only shows the ranch number on forwarded calls.",
+      "Recent inbound calls to the ranch number from Twilio's call log — who called (matched to customers and waitlist signups by phone), when (Mountain time), how long, and whether the forwarded call to Grant's cell was answered. Use when Grant asks who called or missed a call — his phone only shows the ranch number on forwarded calls.",
     input_schema: {
       type: 'object',
       properties: {
