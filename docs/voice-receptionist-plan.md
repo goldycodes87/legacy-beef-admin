@@ -1,31 +1,38 @@
 # Rusty Voice Receptionist — Build Plan
 
-Decision (2026-12-03): build on **Vapi**, Option B — Grant's cell rings first,
-Rusty answers the overflow. This doc is the outline to execute when Grant has time.
+Decision (2026-12-03): build on **Vapi**, AI-first — the assistant answers
+every call, and Grant's phone only rings on a warm transfer. This doc is the
+outline to execute next session.
+
+Persona is an open decision: Rusty himself, or a female receptionist with the
+same memory and data (same backend brain and tools, different name and voice —
+e.g. Rusty handles texts, "she" answers the phone). Needs a name if so.
 
 ## Goal
 
 The ranch number (719) 258-1777 currently just forwards to Grant's cell. After
-this build, a call Grant can't take gets answered by Rusty, who can:
+this build, every call is answered by the assistant, who can:
 
 1. Greet with an AI disclosure and recognize the caller by phone number
 2. Answer basics: butcher dates, pricing, halves/quarters, waitlist, order
    status for the caller's own orders
-3. Warm-transfer back to Grant when it matters, with a whispered intro
-   ("Chanel Manley, asking about her pickup time") before connecting
+3. Warm-transfer to Grant when it matters, with a whispered intro
+   ("Chanel Manley, asking about her pickup time") before connecting —
+   if Grant doesn't pick up, the assistant takes back over and takes a message
 4. Take a message — name, number, reason — saved to the portal and texted to
    Grant immediately
+5. Offer unknown callers the waitlist (decided: yes — unlike SMS silence,
+   these people called us)
 
 ## Call flow
 
 ```
-Inbound call → Twilio voice webhook (ours)
-  → Dial Grant's cell, timeout ~20s
-      → Grant answers: normal call, nothing changes
-      → No answer / busy / after hours: hand the call to the Vapi assistant
-          → identify caller (customer / waitlist / unknown)
-          → answer questions from live data
-          → transfer-to-Grant tool (warm, with whisper) OR take_message tool
+Inbound call → Vapi assistant answers immediately
+  → identify caller by phone (customer / waitlist / unknown)
+  → answer questions from live data
+  → transfer-to-Grant (warm, with whisper) when asked or warranted
+      → no answer: assistant resumes and takes a message
+  → take_message tool otherwise
 ```
 
 SMS is untouched — only the number's **voice** webhook changes. If Vapi is ever
@@ -64,13 +71,12 @@ pattern. Tools:
 - Transfer uses Vapi's native transfer-call with announcement to
   `ADMIN_SMS_TO` — no custom code, just assistant config.
 
-**Phase 3 — Twilio routing (ring-Grant-first)**
-New voice webhook in admin (signature-verified): TwiML `<Dial>` to Grant's
-cell with ~20s timeout; on no-answer/busy, hand off to the Vapi assistant
-(SIP or number handoff — pick whichever Vapi's current docs recommend for
-bring-your-own-Twilio). Optional: after-hours window goes straight to Rusty.
-Point the ranch number's voice URL at it. **Rollback is one setting**: point
-the voice URL back at the old forward.
+**Phase 3 — Twilio routing (AI-first)**
+Point the ranch number's voice handling at the Vapi assistant (import the
+Twilio number into Vapi, or SIP handoff — whichever Vapi's current docs
+recommend for bring-your-own-Twilio; importing is the simple path since the
+assistant answers everything). SMS webhook untouched. **Rollback is one
+setting**: point the voice handling back at the old forward to Grant's cell.
 
 **Phase 4 — Visibility**
 - Messages show in the portal (Notifications or a small Messages view)
@@ -99,10 +105,13 @@ volume: a few dollars a month. Twilio voice forwarding costs stay as today.
 
 ## Open decisions for Grant
 
-1. Ring-first timeout (15s? 20s?) and whether after-hours skips his cell
+1. Persona: Rusty, or a female receptionist with the same memory (needs a name)
 2. Voice choice (pick during Phase 1 by listening to a few)
-3. Should unknown callers be offered the waitlist by voice? (SMS stays silent
-   to unknowns; voice is different — they called us)
-4. Whether a missed-but-messaged call should also auto-text the caller a
-   follow-up ("Here's the website link") — easy add, but outbound SMS to a
-   new number needs their verbal OK for compliance
+3. Transfer rules: always try Grant when asked, or only during certain hours?
+
+## Decided
+
+- Unknown callers ARE offered the waitlist by voice (they called us; SMS
+  stays silent to unknowns as before)
+- No auto-text follow-up to callers for now (revisit later — outbound SMS to
+  a new number would need their verbal OK for compliance anyway)
