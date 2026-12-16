@@ -511,7 +511,7 @@ export async function findCustomerByPhone(rawPhone: string): Promise<{
 }
 
 /** Upcoming butcher dates with shares left, one prompt-ready line each. */
-async function upcomingAvailabilityLines(): Promise<string[]> {
+export async function upcomingAvailabilityLines(): Promise<string[]> {
   const supabase = getSupabaseAdmin();
   const today = new Date().toISOString().slice(0, 10);
   const { data: animals } = await supabase
@@ -530,7 +530,7 @@ async function upcomingAvailabilityLines(): Promise<string[]> {
     .filter((l): l is string => Boolean(l));
 }
 
-const WAITLIST_LINE =
+export const WAITLIST_LINE =
   'we don\'t have the next butcher date on the calendar yet, but they can join the waitlist at https://www.legacylandandcattleco.com/select-size and they\'ll be the first to know when one opens up.';
 
 /**
