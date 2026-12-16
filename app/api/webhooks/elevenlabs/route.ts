@@ -1,9 +1,11 @@
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase-admin';
 import {
   findCustomerByPhone,
   normalizePhone,
+  runAgentTurn,
   upcomingAvailabilityLines,
   WAITLIST_LINE,
 } from '@/lib/agent-core';
@@ -40,6 +42,17 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({
             status: 'unknown',
             note: 'No usable caller number. If taking a message, ask for their name and a callback number.',
+          });
+        }
+
+        // The boss calling his own line. Taylor switches to owner mode and
+        // gets the ask_rusty bridge — the same admin brain as text and /ask.
+        const adminCell = normalizePhone(process.env.ADMIN_SMS_TO);
+        if (adminCell && digits === adminCell) {
+          return NextResponse.json({
+            status: 'owner',
+            name: 'Grant',
+            note: 'This is Grant, the owner, calling from his own cell. Switch to owner mode: no sales talk, use ask_rusty for anything about the business.',
           });
         }
 
@@ -135,6 +148,40 @@ export async function POST(req: NextRequest) {
 
         await sendAdminSms(`📞 Taylor took a message — ${name}${phone ? ` ${phone}` : ''}: ${reason}`);
         return NextResponse.json({ ok: true, note: 'Message saved and texted to Grant.' });
+      }
+
+      case 'ask_rusty': {
+        // Owner-only: the full admin brain, exactly like Grant's texts and
+        // the /ask tab. The phone parameter is bound to the caller's real
+        // number by ElevenLabs (system__caller_id), so the model cannot
+        // invoke this for anyone else — and we verify it again here.
+        const digits = normalizePhone(String(body.phone || ''));
+        const adminCell = normalizePhone(process.env.ADMIN_SMS_TO);
+        if (!adminCell || digits !== adminCell) {
+          return NextResponse.json(
+            { error: 'This tool is for the owner only. Offer to take a message instead.' },
+            { status: 403 }
+          );
+        }
+        const request = String(body.request || '').trim().slice(0, 2000);
+        if (!request) {
+          return NextResponse.json({ error: 'No request given.' }, { status: 400 });
+        }
+        try {
+          const r = await runAgentTurn('voice', request);
+          let reply = r.reply || 'Done.';
+          if (r.pending) {
+            reply +=
+              ' That change is queued and needs approval — tell Grant to reply YES to the text he just got, or use the admin.';
+          }
+          return NextResponse.json({ reply });
+        } catch (err) {
+          console.error('Taylor ask_rusty turn failed:', err);
+          return NextResponse.json(
+            { error: 'Rusty hit a snag on that one. Tell Grant to try again in a minute.' },
+            { status: 500 }
+          );
+        }
       }
 
       default:
