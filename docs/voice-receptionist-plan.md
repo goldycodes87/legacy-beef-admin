@@ -1,8 +1,14 @@
 # Rusty Voice Receptionist — Build Plan
 
-Decision (2026-12-03): build on **Vapi**, AI-first — the assistant answers
-every call, and Grant's phone only rings on a warm transfer. This doc is the
-outline to execute next session.
+Decision (2026-12-03): AI-first — the assistant answers every call, and
+Grant's phone only rings on a warm transfer.
+
+**Platform changed 2026-12-16: ElevenLabs Agents, not Vapi** — the connected
+ElevenLabs MCP lets Claude build and test it directly, voices are first-party,
+and warm transfer with whisper is confirmed (native Twilio integration,
+`twilio_warm_conference_transfer`). See voice-receptionist-setup.md for the
+live rollout checklist with verified facts; Vapi references below are
+historical. The old admin Vapi line is untouched.
 
 Persona is an open decision: Rusty himself, or a female receptionist with the
 same memory and data (same backend brain and tools, different name and voice —
