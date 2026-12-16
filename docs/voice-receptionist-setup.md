@@ -80,6 +80,15 @@ call-center voice). Alternates for Stage 2: **Porter** (`fh4Z6fexOfOKioQPKJ06`,
 made for receptionists), **Leslie** (`nDLCa8dgpluumuIvnoS2`, confident &
 friendly). Swappable anytime.
 
+**Owner mode (added 2026-12-16, admin 2c061cd):** when the caller is Grant's
+cell (ADMIN_SMS_TO), lookup_caller returns status `owner` and Taylor switches
+modes — no sales talk, and she gets `ask_rusty`
+(tool_4701ma018v5zetmrw08pmargezh9, 55s timeout): his spoken requests run
+through the same full admin brain as Rusty's texts (runAgentTurn, channel
+voice). Reads answer immediately; data-changing actions queue as pending and
+still need Grant's YES by text. The phone parameter is bound to
+system__caller_id AND re-checked server-side, so no other caller can reach it.
+
 ## Stage 2 — Voice + greeting pick (Grant + Claude, ~15 min)
 
 - [ ] Claude lines up 2–3 candidate voices; Grant listens (browser test
