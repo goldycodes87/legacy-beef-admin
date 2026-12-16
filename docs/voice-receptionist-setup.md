@@ -56,18 +56,29 @@ No Vapi steps anymore; the old admin Vapi line is unaffected and stays as is.
 
 ## Stage 1 — Build (Claude, via MCP + code)
 
-- [ ] `app/api/elevenlabs/receptionist/route.ts` in admin, secret-header
-      verified: `lookup_caller`, `availability`, `take_message` (stores to
-      agent_messages channel `voice`, texts Grant via sendAdminSms)
-- [ ] Create the receptionist agent via the ElevenLabs MCP: system prompt
-      with the hard rules (address only to scheduled pickups, no other
-      customers, no payments, banned = polite no-sales), AI-disclosure
-      greeting, webhook tools attached
-- [ ] Configure `transfer_to_number`: `twilio_warm_conference_transfer` to
-      Grant's cell with whispered summary + caller hold message, scoped to
-      the agreed hours
-- [ ] Messages visible in the portal
-- [ ] `npm run build` green, deployed, Vercel READY
+DONE 2026-12-16. Persona decided: **Taylor**, female, upbeat American voice.
+Launching message-only (no live transfer until Grant picks transfer hours).
+
+- [x] `app/api/webhooks/elevenlabs/route.ts` in admin (under /api/webhooks so
+      middleware lets it through; verifies its own `x-el-secret`, env
+      `ELEVENLABS_TOOL_SECRET`): `lookup_caller` (also matches the waitlist),
+      `availability`, `take_message` (paired rows into agent_messages channel
+      `voice` — Rusty's back-office thread replays them, so he knows what
+      Taylor took — plus an SMS to Grant)
+- [x] Agent created: `agent_1401ma00qs6jfq7bpmq6934g6hj7`, main branch
+      `agtbrch_0101ma00qteefr4bwt8scvsdd5ww`. Prompt carries the hard rules;
+      greeting includes the AI disclosure. lookup_caller's phone parameter is
+      bound to `system__caller_id`, so the model can't look up arbitrary numbers.
+- [ ] `transfer_to_number` (twilio_warm_conference_transfer + whisper) —
+      DEFERRED until Grant picks transfer hours
+- [x] Fully separate from the old admin Vapi line (untouched)
+- [x] Live webhook verified: availability ✓, unknown-caller lookup ✓, missing
+      secret → 401 ✓ (admin 774ceac, Vercel READY)
+
+Voice: launched on **Audrey** (`yL6pMwmWJMYjaFtnzY21`, warm Midwestern
+call-center voice). Alternates for Stage 2: **Porter** (`fh4Z6fexOfOKioQPKJ06`,
+made for receptionists), **Leslie** (`nDLCa8dgpluumuIvnoS2`, confident &
+friendly). Swappable anytime.
 
 ## Stage 2 — Voice + greeting pick (Grant + Claude, ~15 min)
 
