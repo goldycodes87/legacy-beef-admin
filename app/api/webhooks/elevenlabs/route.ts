@@ -32,6 +32,17 @@ async function emailGrant(subject: string, items: string[]): Promise<void> {
   }
 }
 
+/** Grant wants full names on everything Taylor saves. */
+function needsLastName(name: string): NextResponse | null {
+  if (/\s/.test(name.trim())) return null;
+  return NextResponse.json(
+    {
+      error: `Grant needs a full name — ask for their last name too. If they genuinely won't give one, call the tool again with "${name} (no last name given)".`,
+    },
+    { status: 400 }
+  );
+}
+
 const HANGING_RANGE: Record<string, [number, number]> = {
   whole: [650, 775],
   half: [325, 390],
@@ -188,6 +199,8 @@ export async function POST(req: NextRequest) {
         if (!name) {
           return NextResponse.json({ error: 'caller_name is required.' }, { status: 400 });
         }
+        const lastNameNudge = needsLastName(name);
+        if (lastNameNudge) return lastNameNudge;
         if (digits.length !== 10 && !email) {
           return NextResponse.json(
             { error: 'No usable caller number on this call — ask for an email address (read it back to confirm) so we can reach them.' },
@@ -285,6 +298,8 @@ export async function POST(req: NextRequest) {
         if (!name) {
           return NextResponse.json({ error: 'caller_name is required.' }, { status: 400 });
         }
+        const lastNameNudge = needsLastName(name);
+        if (lastNameNudge) return lastNameNudge;
         if (digits.length !== 10) {
           return NextResponse.json(
             { error: 'No usable caller number on this call, so the fast-pass link cannot be set up. Take a message for Grant instead.' },
@@ -466,6 +481,8 @@ export async function POST(req: NextRequest) {
             { status: 400 }
           );
         }
+        const lastNameNudge = needsLastName(name);
+        if (lastNameNudge) return lastNameNudge;
         const digits = normalizePhone(phone);
 
         // A user/assistant pair, matching the voice-transcript webhook's shape,
@@ -480,7 +497,7 @@ export async function POST(req: NextRequest) {
             content: [
               {
                 type: 'text',
-                text: `📞 Phone message taken by Taylor — ${name}${phone ? ` (${phone})` : ''}: ${reason}`,
+                text: `📞 Phone message taken by Taylor from ${name}${phone ? `, ${phone}` : ''}: ${reason}`,
               },
             ],
             created_at: new Date(now).toISOString(),
@@ -498,7 +515,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: 'Could not save the message. Apologize and give the caller Grant\'s number: (719) 258-1777.' }, { status: 500 });
         }
 
-        await sendAdminSms(`📞 Taylor took a message — ${name}${phone ? ` ${phone}` : ''}: ${reason}`);
+        await sendAdminSms(`📞 Message from ${name}${phone ? `, ${phone}` : ''}:\n${reason}\n— Taylor`);
         return NextResponse.json({ ok: true, note: 'Message saved and texted to Grant.' });
       }
 
