@@ -37,6 +37,12 @@ const HANGING_RANGE: Record<string, [number, number]> = {
   half: [325, 390],
   quarter: [163, 195],
 };
+// Take-home boxed beef; quarter is Grant's House Cut number (half of it ground).
+const BOXED_RANGE: Record<string, [number, number]> = {
+  whole: [325, 390],
+  half: [165, 195],
+  quarter: [80, 90],
+};
 const PROGRAM_LABEL: Record<string, string> = {
   grass_fed: 'grass-finished',
   grain_finished: 'grain-finished',
@@ -52,11 +58,11 @@ async function pricingLines(): Promise<{ lines: string[]; surcharge: string }> {
       const perLb = getPricePerLb(config, size, program);
       const deposit = getDepositAmount(config, size, false, program);
       const [lo, hi] = HANGING_RANGE[size];
+      const [boxLo, boxHi] = BOXED_RANGE[size];
       const to50 = (n: number) => Math.round(n / 50) * 50;
-      const to5 = (n: number) => Math.round(n / 5) * 5;
       lines.push(
         `${PROGRAM_LABEL[program]} ${size}: $${perLb.toFixed(2)}/lb hanging weight, deposit $${deposit}, ` +
-          `typical total $${to50(lo * perLb)}–$${to50(hi * perLb)}, take-home ~${to5(lo * 0.5)}–${to5(hi * 0.5)} lbs boxed`
+          `typical total $${to50(lo * perLb)}–$${to50(hi * perLb)}, take-home ${boxLo}–${boxHi} lbs boxed`
       );
     }
   }
@@ -300,9 +306,77 @@ export async function POST(req: NextRequest) {
           );
         }
         if (customer && facts) {
+          // Returning customer: their fast pass is a signed-in reorder link.
+          // One tap and they land on "Same as last time" — info saved, just
+          // the buyer's agreement and the deposit left. The signed link only
+          // ever goes to the phone that called (= the number on file) or the
+          // email on file, never an address the caller dictates.
+          const supabaseAdmin = getSupabaseAdmin();
+          const { data: latest } = await supabaseAdmin
+            .from('sessions')
+            .select('id, access_token, access_token_expires_at')
+            .eq('customer_id', customer.id)
+            .neq('status', 'cancelled')
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (!latest) {
+            return NextResponse.json(
+              { error: 'Could not find their order record. Take a message for Grant instead.' },
+              { status: 500 }
+            );
+          }
+          if (referral) {
+            await supabaseAdmin.from('customers').update({ referral_source: referral }).eq('id', customer.id);
+          }
+
+          const { ensureAccessToken } = await import('@/lib/access-token');
+          const token = await ensureAccessToken(latest.id, latest, 30);
+          const reorderLink = `${PORTAL_URL}/api/token/${token}?to=reorder`;
+          const firstName = (customer.name || name).split(' ')[0];
+
+          let failure = '';
+          if (delivery === 'email') {
+            const onFile = String(customer.email || '');
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(onFile) || onFile.endsWith('@invite.legacylandandcattleco.com')) {
+              return NextResponse.json(
+                { error: 'No real email on file for them — send the link by text instead.' },
+                { status: 400 }
+              );
+            }
+            const { sendCustomerEmail } = await import('@/lib/agent-ops');
+            const sent = await sendCustomerEmail({
+              to: onFile,
+              subject: 'Your reorder link — Legacy Land & Cattle',
+              message: `Hi ${firstName},\n\nGreat talking with you! Here's your personal reorder link — you're already signed in, and your info is saved from last time:\n\n${reorderLink}\n\nTap "Same as last time" (or pick something different), sign the buyer's agreement, and put down your deposit — that's it.\n\nTalk soon,\nTaylor at Legacy Land & Cattle\n(719) 258-1777`,
+            });
+            if ((sent as { error?: string }).error) failure = String((sent as { error?: string }).error);
+          } else {
+            const sent = await textCustomer({
+              phone: digits,
+              message: `Hi ${firstName}, it's Taylor with Legacy Land & Cattle — great talking with you! Here's your personal reorder link (you're already signed in, info saved from last time): ${reorderLink}\nTap "Same as last time" or pick something different, sign the agreement, and put down the deposit — that's it. Questions? Just reply here.`,
+            });
+            if ((sent as { error?: string }).error) failure = String((sent as { error?: string }).error);
+          }
+          if (failure) {
+            console.error('Taylor reorder link delivery failed:', failure);
+            return NextResponse.json(
+              { error: `The ${delivery} did not go through. Apologize, and either try the other delivery method or take a message for Grant.` },
+              { status: 500 }
+            );
+          }
+
+          await emailGrant(`Reorder link sent (by phone): ${customer.name}`, [
+            `<strong>Customer:</strong> ${customer.name}`,
+            `<strong>Phone:</strong> (${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`,
+            `<strong>Link sent by:</strong> ${delivery}${delivery === 'email' ? ` to ${customer.email}` : ''}`,
+            `<strong>Taken by:</strong> Taylor, on a call`,
+          ]);
           return NextResponse.json({
-            already_customer: true,
-            note: `${customer.name} already has an order with us — the fast pass is for first-timers. They can sign in on the website (legacylandandcattleco.com/returning) for anything about their order, or take a message for Grant.`,
+            ok: true,
+            returning_customer: true,
+            sent_by: delivery,
+            note: `Reorder link sent by ${delivery}${delivery === 'email' ? ' to the email we have on file' : ''}. They're already signed in on it — walk them through it: tap "Same as last time" to repeat their last order (or choose something different), sign the buyer's agreement, and pay the deposit. Their name, address, and phone are all saved.`,
           });
         }
 
