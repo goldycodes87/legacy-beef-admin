@@ -1011,6 +1011,7 @@ export async function createCustomer(input: {
   email?: string;
   send_invite?: boolean;
   custom_message?: string;
+  referral_source?: string;
 }): Promise<Json> {
   const supabase = getSupabaseAdmin();
   const name = String(input.name || '').trim();
@@ -1054,6 +1055,7 @@ export async function createCustomer(input: {
       email: input.email?.toLowerCase().trim() || `pending-${digits}@invite.legacylandandcattleco.com`,
       address: '',
       sms_consent: false,
+      referral_source: input.referral_source?.trim().slice(0, 200) || null,
     })
     .select('id, name')
     .single();
@@ -1063,7 +1065,7 @@ export async function createCustomer(input: {
   const firstName = name.split(' ')[0];
 
   if (input.send_invite === false) {
-    return { created: created.name, start_link: link, invite_sent: false };
+    return { created: created.name, customer_id: created.id, start_link: link, invite_sent: false };
   }
 
   const message =

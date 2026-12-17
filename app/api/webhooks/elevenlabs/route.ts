@@ -10,6 +10,61 @@ import {
   WAITLIST_LINE,
 } from '@/lib/agent-core';
 import { sendAdminSms } from '@/lib/sms';
+import { createCustomer, textCustomer } from '@/lib/agent-ops';
+import { getConfig, getPricePerLb, getDepositAmount, getCardSurchargePct } from '@/lib/config';
+
+const PORTAL_URL = process.env.PORTAL_URL || 'https://www.legacylandandcattleco.com';
+
+/** Signup alerts go to Grant by email, like the website's forms — not by text. */
+async function emailGrant(subject: string, items: string[]): Promise<void> {
+  try {
+    const resendKey = process.env.RESEND_API_KEY;
+    if (!resendKey || resendKey === 're_placeholder_set_in_vercel') return;
+    const { Resend } = await import('resend');
+    await new Resend(resendKey).emails.send({
+      from: 'Legacy Land & Cattle <orders@legacylandandcattleco.com>',
+      to: 'grant@legacylandandcattleco.com',
+      subject,
+      html: `<ul>${items.map((i) => `<li>${i}</li>`).join('')}</ul>`,
+    });
+  } catch (err) {
+    console.error('Grant alert email failed:', err);
+  }
+}
+
+const HANGING_RANGE: Record<string, [number, number]> = {
+  whole: [650, 775],
+  half: [325, 390],
+  quarter: [163, 195],
+};
+const PROGRAM_LABEL: Record<string, string> = {
+  grass_fed: 'grass-finished',
+  grain_finished: 'grain-finished',
+  wagyu: 'Wagyu',
+};
+
+/** Live rates from the same config table the checkout charges from. */
+async function pricingLines(): Promise<{ lines: string[]; surcharge: string }> {
+  const config = await getConfig();
+  const lines: string[] = [];
+  for (const program of ['grass_fed', 'grain_finished', 'wagyu']) {
+    for (const size of ['whole', 'half', 'quarter']) {
+      const perLb = getPricePerLb(config, size, program);
+      const deposit = getDepositAmount(config, size, false, program);
+      const [lo, hi] = HANGING_RANGE[size];
+      const to50 = (n: number) => Math.round(n / 50) * 50;
+      const to5 = (n: number) => Math.round(n / 5) * 5;
+      lines.push(
+        `${PROGRAM_LABEL[program]} ${size}: $${perLb.toFixed(2)}/lb hanging weight, deposit $${deposit}, ` +
+          `typical total $${to50(lo * perLb)}–$${to50(hi * perLb)}, take-home ~${to5(lo * 0.5)}–${to5(hi * 0.5)} lbs boxed`
+      );
+    }
+  }
+  return {
+    lines,
+    surcharge: `${getCardSurchargePct(config)}% surcharge on card payments; cash or check avoids it.`,
+  };
+}
 
 /**
  * Tool webhook for Taylor, the ElevenLabs voice receptionist on the ranch
@@ -65,7 +120,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({
             status: 'prospect',
             name: customer.name,
-            note: 'Grant already invited them but they have not ordered yet. Ordering happens on the website: legacylandandcattleco.com — never by phone.',
+            note: 'Grant already invited them but they have not ordered yet. They have a personal start link — offer to re-send it by text or email (send_start_link). Ordering happens on that link or the website, never by phone itself.',
           });
         }
         if (banned) {
@@ -97,11 +152,21 @@ export async function POST(req: NextRequest) {
       }
 
       case 'availability': {
-        const lines = await upcomingAvailabilityLines();
+        const [lines, pricing] = await Promise.all([upcomingAvailabilityLines(), pricingLines()]);
         return NextResponse.json(
           lines.length
-            ? { available: lines, note: 'Reserving happens on the website legacylandandcattleco.com, never by phone.' }
-            : { available: [], note: `Nothing on the calendar right now — ${WAITLIST_LINE}` }
+            ? {
+                available: lines,
+                pricing: pricing.lines,
+                payments: pricing.surcharge,
+                note: 'A date is open — offer to text or email their personal start link (send_start_link), or they can reserve on the website legacylandandcattleco.com. Never by phone itself.',
+              }
+            : {
+                available: [],
+                pricing: pricing.lines,
+                payments: pricing.surcharge,
+                note: `Nothing on the calendar right now — offer to put them on the waitlist yourself (join_waitlist). ${WAITLIST_LINE}`,
+              }
         );
       }
 
@@ -165,6 +230,7 @@ export async function POST(req: NextRequest) {
           });
         }
 
+        const referral = String(body.referral_source || '').trim().slice(0, 200);
         const prettyPhone =
           digits.length === 10 ? `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}` : null;
         const { error: insertError } = await supabase.from('waitlist').insert({
@@ -174,6 +240,7 @@ export async function POST(req: NextRequest) {
           animal_type: animalType,
           size_preference: size,
           status: 'waiting',
+          referral_source: referral || null,
         });
         if (insertError) {
           console.error('Taylor join_waitlist insert error:', insertError);
@@ -184,12 +251,134 @@ export async function POST(req: NextRequest) {
         }
 
         const wants = `${animalType === 'any' ? 'any type' : animalType.replace('_', '-')}, ${size}`;
-        await sendAdminSms(
-          `🐂 Taylor waitlisted ${name}${prettyPhone ? ` ${prettyPhone}` : ''} — ${wants}${email ? ` (${email})` : ' (no email, phone only)'}`
-        );
+        await emailGrant(`Waitlist (by phone): ${name} — ${wants}`, [
+          `<strong>Name:</strong> ${name}`,
+          `<strong>Phone:</strong> ${prettyPhone || 'not captured'}`,
+          `<strong>Email:</strong> ${email || 'none — reach them by phone'}`,
+          `<strong>Wants:</strong> ${wants}`,
+          `<strong>How they found us:</strong> ${referral || 'not asked'}`,
+          `<strong>Taken by:</strong> Taylor, on a call`,
+        ]);
         return NextResponse.json({
           ok: true,
           note: `${name} is on the waitlist for ${wants}. They'll hear from us as soon as a butcher date opens up.`,
+        });
+      }
+
+      case 'send_start_link': {
+        // Taylor's fast pass: create (or find) the caller's customer record and
+        // send their personal /start link — reservation, buyer's agreement, and
+        // deposit all happen there, pre-filled. Same self-service the website
+        // offers, so no approval gate; Grant gets the email alert.
+        const name = String(body.caller_name || '').trim().slice(0, 120);
+        const digits = normalizePhone(String(body.phone || ''));
+        const delivery = String(body.delivery || '').toLowerCase() === 'email' ? 'email' : 'text';
+        const rawEmail = String(body.email || '').trim().toLowerCase().slice(0, 200);
+        const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : '';
+        const referral = String(body.referral_source || '').trim().slice(0, 200);
+        if (!name) {
+          return NextResponse.json({ error: 'caller_name is required.' }, { status: 400 });
+        }
+        if (digits.length !== 10) {
+          return NextResponse.json(
+            { error: 'No usable caller number on this call, so the fast-pass link cannot be set up. Take a message for Grant instead.' },
+            { status: 400 }
+          );
+        }
+        if (delivery === 'email' && !email) {
+          return NextResponse.json(
+            { error: 'They chose email but no valid email address was given — ask for it and read it back to confirm the spelling.' },
+            { status: 400 }
+          );
+        }
+
+        const { customer, facts, banned } = await findCustomerByPhone(digits);
+        if (banned) {
+          return NextResponse.json(
+            { error: 'Grant handles new orders for this caller personally — do not send a link. Offer to take a message.' },
+            { status: 403 }
+          );
+        }
+        if (customer && facts) {
+          return NextResponse.json({
+            already_customer: true,
+            note: `${customer.name} already has an order with us — the fast pass is for first-timers. They can sign in on the website (legacylandandcattleco.com/returning) for anything about their order, or take a message for Grant.`,
+          });
+        }
+
+        let customerId: string;
+        const supabase = getSupabaseAdmin();
+        if (customer) {
+          // Existing prospect — reuse their record and link.
+          customerId = customer.id;
+          if (referral) {
+            await supabase.from('customers').update({ referral_source: referral }).eq('id', customerId);
+          }
+          if (email) {
+            // A real email beats the invite placeholder.
+            const { data: row } = await supabase.from('customers').select('email').eq('id', customerId).single();
+            if (String(row?.email || '').endsWith('@invite.legacylandandcattleco.com')) {
+              await supabase.from('customers').update({ email }).eq('id', customerId);
+            }
+          }
+        } else {
+          const created = await createCustomer({
+            name,
+            phone: digits,
+            email: email || undefined,
+            send_invite: false,
+            referral_source: referral || undefined,
+          });
+          if (!created || typeof created !== 'object' || !('customer_id' in created)) {
+            const msg = (created as { error?: string })?.error || 'unknown error';
+            console.error('Taylor send_start_link create failed:', msg);
+            return NextResponse.json(
+              { error: 'Could not set up their record. Apologize and take a message for Grant instead.' },
+              { status: 500 }
+            );
+          }
+          customerId = String((created as { customer_id: string }).customer_id);
+        }
+
+        const link = `${PORTAL_URL}/start/${customerId}`;
+        const firstName = name.split(' ')[0];
+        let sendError = '';
+        if (delivery === 'text') {
+          const sent = await textCustomer({
+            phone: digits,
+            message: `Hi ${firstName}, it's Taylor with Legacy Land & Cattle — great talking with you! Here's your personal reservation link (your info is already filled in): ${link}\nYou'll pick your beef, sign the buyer's agreement, and put down the deposit right there. Questions? Just reply here.`,
+          });
+          if ((sent as { error?: string }).error) sendError = String((sent as { error?: string }).error);
+        } else {
+          const { sendCustomerEmail } = await import('@/lib/agent-ops');
+          const sent = await sendCustomerEmail({
+            to: email,
+            subject: 'Your personal reservation link — Legacy Land & Cattle',
+            message: `Hi ${firstName},\n\nGreat talking with you! Here's your personal reservation link — your info is already filled in:\n\n${link}\n\nYou'll pick your beef, sign the buyer's agreement, and put down your deposit right there. After that, we'll email you when it's time to build your cut sheet, and again with your final balance once hanging weight comes in.\n\nTalk soon,\nTaylor at Legacy Land & Cattle\n(719) 258-1777`,
+          });
+          if ((sent as { error?: string }).error) sendError = String((sent as { error?: string }).error);
+        }
+        if (sendError) {
+          console.error('Taylor send_start_link delivery failed:', sendError);
+          return NextResponse.json(
+            { error: `The ${delivery} did not go through. Apologize, and either try the other delivery method or take a message for Grant.` },
+            { status: 500 }
+          );
+        }
+
+        await emailGrant(`Fast pass sent (by phone): ${name}`, [
+          `<strong>Name:</strong> ${name}`,
+          `<strong>Phone:</strong> (${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`,
+          `<strong>Email:</strong> ${email || 'not given'}`,
+          `<strong>Link sent by:</strong> ${delivery}`,
+          `<strong>How they found us:</strong> ${referral || 'not asked'}`,
+          `<strong>Start link:</strong> ${link}`,
+          `<strong>Taken by:</strong> Taylor, on a call`,
+        ]);
+        return NextResponse.json({
+          ok: true,
+          sent_by: delivery,
+          note: `Link sent by ${delivery}. Walk them through what happens next: open the link, pick their beef and butcher date, sign the buyer's agreement electronically, and pay the deposit (card online, or choose cash/check and instructions are emailed). After the deposit, halves and wholes get an email to build their custom cut sheet online; quarters are the ranch's house selection. Once the butcher weighs in they get the final balance by email, and when the beef is ready they schedule pickup at the ranch.`,
         });
       }
 
