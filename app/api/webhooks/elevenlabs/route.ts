@@ -18,7 +18,8 @@ import { sendAdminSms } from '@/lib/sms';
  * messages land in the same agent_messages store Rusty replays — so "any
  * calls today?" texted to Rusty knows what Taylor took.
  *
- * Read-only plus message-taking by design: no tool here can change an order.
+ * By design no tool here can change an order. The only writes are the two a
+ * stranger could do on the website anyway: leave a message, join the waitlist.
  */
 export async function POST(req: NextRequest) {
   const secret = process.env.ELEVENLABS_TOOL_SECRET;
@@ -102,6 +103,94 @@ export async function POST(req: NextRequest) {
             ? { available: lines, note: 'Reserving happens on the website legacylandandcattleco.com, never by phone.' }
             : { available: [], note: `Nothing on the calendar right now — ${WAITLIST_LINE}` }
         );
+      }
+
+      case 'join_waitlist': {
+        // Same write the website's waitlist form does, driven by voice.
+        // Phone comes from the platform-stamped caller id; email is optional
+        // (schema requires one, so phone-only callers get a placeholder that
+        // Grant's waitlist tools recognize as "reach them by phone").
+        const name = String(body.caller_name || '').trim().slice(0, 120);
+        const digits = normalizePhone(String(body.phone || ''));
+        const rawEmail = String(body.email || '').trim().toLowerCase().slice(0, 200);
+        const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : '';
+        if (!name) {
+          return NextResponse.json({ error: 'caller_name is required.' }, { status: 400 });
+        }
+        if (digits.length !== 10 && !email) {
+          return NextResponse.json(
+            { error: 'No usable caller number on this call — ask for an email address (read it back to confirm) so we can reach them.' },
+            { status: 400 }
+          );
+        }
+
+        const ANIMAL_TYPES = ['grass_fed', 'grain_finished', 'wagyu', 'any'];
+        const SIZES = ['whole', 'half', 'quarter', 'any'];
+        const animalType = ANIMAL_TYPES.includes(String(body.animal_type)) ? String(body.animal_type) : 'any';
+        const size = SIZES.includes(String(body.size_preference)) ? String(body.size_preference) : 'any';
+
+        const supabase = getSupabaseAdmin();
+
+        // Banned signups are quietly dropped, exactly like the website form:
+        // the caller hears a normal confirmation, nothing is stored.
+        const { data: bannedCustomers } = await supabase
+          .from('customers')
+          .select('email, phone')
+          .not('banned_at', 'is', null);
+        const isBanned = (bannedCustomers || []).some((c) => {
+          const cEmail = String(c.email || '').toLowerCase().trim();
+          const cDigits = normalizePhone(c.phone);
+          return (email && cEmail === email) || (digits.length === 10 && cDigits === digits);
+        });
+        if (isBanned) {
+          return NextResponse.json({ ok: true, note: `${name} is on the waitlist.` });
+        }
+
+        // Already waiting? Tell Taylor so she can say so instead of double-adding.
+        const { data: waiting } = await supabase
+          .from('waitlist')
+          .select('customer_name, email, phone, animal_type, size_preference')
+          .eq('status', 'waiting');
+        const dupe = (waiting || []).find(
+          (w) =>
+            (digits.length === 10 && normalizePhone(w.phone) === digits) ||
+            (email && String(w.email || '').toLowerCase() === email)
+        );
+        if (dupe) {
+          const type = dupe.animal_type === 'any' ? 'any type' : String(dupe.animal_type || '').replace('_', '-');
+          return NextResponse.json({
+            ok: true,
+            already_on_list: true,
+            note: `${dupe.customer_name} is already on the waitlist for ${type}, ${dupe.size_preference}. If they want different beef, tell them Grant will sort it out and take a message.`,
+          });
+        }
+
+        const prettyPhone =
+          digits.length === 10 ? `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}` : null;
+        const { error: insertError } = await supabase.from('waitlist').insert({
+          customer_name: name,
+          email: email || `caller-${digits}@phone.legacylandandcattleco.com`,
+          phone: prettyPhone,
+          animal_type: animalType,
+          size_preference: size,
+          status: 'waiting',
+        });
+        if (insertError) {
+          console.error('Taylor join_waitlist insert error:', insertError);
+          return NextResponse.json(
+            { error: 'Could not save the signup. Apologize and offer to take a message instead.' },
+            { status: 500 }
+          );
+        }
+
+        const wants = `${animalType === 'any' ? 'any type' : animalType.replace('_', '-')}, ${size}`;
+        await sendAdminSms(
+          `🐂 Taylor waitlisted ${name}${prettyPhone ? ` ${prettyPhone}` : ''} — ${wants}${email ? ` (${email})` : ' (no email, phone only)'}`
+        );
+        return NextResponse.json({
+          ok: true,
+          note: `${name} is on the waitlist for ${wants}. They'll hear from us as soon as a butcher date opens up.`,
+        });
       }
 
       case 'take_message': {
