@@ -89,6 +89,21 @@ voice). Reads answer immediately; data-changing actions queue as pending and
 still need Grant's YES by text. The phone parameter is bound to
 system__caller_id AND re-checked server-side, so no other caller can reach it.
 
+**Sales pitch + self-serve waitlist (added 2026-12-17, admin 29b7e00, agent
+version agtvrsn_6901ma2e5p6xffpsq0z17y3p59g5):** after Grant's first browser
+test. Prompt now sells all three programs — grass-finished, grain-finished,
+and Wagyu as the limited annual run — and has Taylor ask which one and what
+size. New `join_waitlist` tool (tool_0501ma2e58jset6br8298dc3a3zb): the same
+write the website's waitlist form does, driven by voice. Phone is stamped from
+system__caller_id; email optional (NOT NULL column satisfied by a
+`caller-<digits>@phone.legacylandandcattleco.com` placeholder that marks the
+entry phone-only). Banned callers get the website's quiet fake success;
+duplicates are reported to Taylor instead of double-added; Grant gets an SMS
+per signup. Validation paths verified live (missing name → 400, no
+phone+no email → 400, no secret → 401); note the browser test widget has no
+caller ID, so there Taylor must collect an email — the row then shows on the
+admin waitlist page and can be deleted there after testing.
+
 ## Stage 2 — Voice + greeting pick (Grant + Claude, ~15 min)
 
 - [ ] Claude lines up 2–3 candidate voices; Grant listens (browser test
