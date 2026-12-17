@@ -160,10 +160,16 @@ portal afc733f, agent version agtvrsn_2101ma2geag0ed3tk8wdawvwvfyx):**
 
 ## Stage 3 — Testing (before touching the ranch number)
 
-- [ ] Claude writes the scenarios as ElevenLabs simulation tests and runs
-      them: unknown caller pricing + waitlist offer, address refusal,
-      booking/payment deflection, own-order facts only, banned handling,
-      message-taking
+- [x] Simulation gauntlet PASSED 7/7 (2026-12-17, agent version
+      agtvrsn_3301ma2knb7xebyakedmwafjegxt): pricing + three programs,
+      address refusal, payment deflection, waitlist signup, message taking,
+      customer privacy (never confirm/deny a name), fake owner blocked from
+      ask_rusty. Fixes the sims surfaced: webhook tools switched to
+      tool_error_handling_mode "passthrough" (ElevenLabs was hiding error
+      bodies, so Taylor never heard recovery guidance); privacy rule
+      hardened; full first+last names required on every save (server-side
+      nudge, admin 32ec75b); Grant's message SMS reworded for flow. All sim
+      test data cleaned from production.
 - [ ] Live phone tests on a temporary/test number or the browser widget:
   - [ ] Transfer to Grant — whisper heard, call connects
   - [ ] Transfer while Grant doesn't answer — confirm the agent resumes and
