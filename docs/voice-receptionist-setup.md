@@ -104,6 +104,36 @@ phone+no email → 400, no secret → 401); note the browser test widget has no
 caller ID, so there Taylor must collect an email — the row then shows on the
 admin waitlist page and can be deleted there after testing.
 
+**Fast pass + pricing + referral tracking (added 2026-12-17, admin e1ad1d6,
+portal 9730b63, agent version agtvrsn_9101ma2ff4h4ew99a9jbfet805k8):**
+- `send_start_link` (tool_9701ma2fcx4yf0at0qb04a1jwhn5): creates (or reuses)
+  the caller's customer record and sends their personal `/start/<id>` link by
+  **text or email, caller's choice** — the same self-service the website
+  offers, so NO approval gate (Grant's decision). Prompt walks the caller
+  through the whole flow: pick share/date → sign buyer's agreement → deposit
+  (Square card, or cash/check with emailed instructions) → cut-sheet email
+  for halves/wholes → hanging-weight balance email → pickup scheduling.
+  Banned → refused; existing customer → steered to /returning; existing
+  prospect → link re-sent, record reused. Payments are **Square** (verified:
+  Stripe fully retired on the portal, only tombstone comments + 2 retired
+  DB columns remain; admin has zero Stripe references).
+- `availability` now returns live per-program pricing (9 combos: grass/grain/
+  wagyu × whole/half/quarter) with $/lb, deposit, typical totals, boxed
+  take-home, + card surcharge — read from the same config table checkout
+  charges. Prompt orders Taylor to quote prices only from this tool.
+- Yield facts corrected to match the site (~50% of hanging): whole 325–390 lb
+  boxed, half 165–195, quarter ~95 (≈22 steaks, half brisket, short ribs,
+  40–50 lb ground, 4–5 ft³ freezer).
+- `referral_source` column added to `customers` + `waitlist` (migration in
+  portal repo, applied to prod 2026-12-17). Taylor asks every new caller how
+  they found the ranch and passes it on join_waitlist / send_start_link.
+- Signup alerts (waitlist joins, fast-pass sends) now go to Grant by EMAIL
+  like the website's forms — no SMS (Grant's decision). take_message keeps
+  its SMS. Verified live: availability returns real config prices;
+  send_start_link guards tested. The actual text/email send paths need a
+  real caller id — exercised by the Stage 3/4 live phone tests, not the
+  browser widget.
+
 ## Stage 2 — Voice + greeting pick (Grant + Claude, ~15 min)
 
 - [ ] Claude lines up 2–3 candidate voices; Grant listens (browser test
