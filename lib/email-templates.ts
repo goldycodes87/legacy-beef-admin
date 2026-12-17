@@ -106,7 +106,7 @@ export function emailBase(content: string, preheader?: string): string {
             <td style="background-color: ${COLORS.VERY_LIGHT_GRAY}; padding: 30px 20px; text-align: center; border-top: 1px solid ${COLORS.LIGHT_GRAY};">
               <p style="font-size: 12px; color: ${COLORS.GRAY}; margin: 0 0 8px; font-family: Arial, sans-serif;">
                 <strong>Legacy Land & Cattle</strong><br>
-                6105 Burgess Rd, Colorado Springs, CO 80908
+                Colorado Springs, CO
               </p>
               <p style="font-size: 12px; color: ${COLORS.GRAY}; margin: 0; font-family: Arial, sans-serif;">
                 <a href="mailto:orders@legacylandandcattleco.com" style="color: ${COLORS.ORANGE}; text-decoration: none;">

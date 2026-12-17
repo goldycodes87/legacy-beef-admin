@@ -174,7 +174,7 @@ export const depositConfirmation: EmailTemplate<DepositConfirmationParams> = {
     ${
       p.purchaseLabel === 'Quarter Beef'
         ? para(
-            'Wondering what you&rsquo;ll get? Your quarter is cut to our Legacy House Cut — about 110 lbs of boxed beef, ribeyes to ground. <a href="https://www.legacylandandcattleco.com/quarter" style="color:#E85D24;font-weight:bold;">See what a typical quarter looks like →</a>'
+            'Wondering what you&rsquo;ll get? Your quarter is cut to our Legacy House Cut — 80 to 90 lbs of boxed beef, about half of it ground, ribeyes to soup bones. <a href="https://www.legacylandandcattleco.com/quarter" style="color:#E85D24;font-weight:bold;">See what a typical quarter looks like →</a>'
           )
         : ''
     }
@@ -857,6 +857,83 @@ export const waitlistConfirmation: EmailTemplate<WaitlistConfirmationParams> = {
   },
 };
 
+// ─── Waitlist drop (48-hour first access) ───────────────────────────────────
+// The approved design lives in legacy-beef-admin/docs/waitlist-drop-email-mockup.html.
+// Sent by notify_waitlist after Grant approves the exact roster; never automatic.
+export interface WaitlistDropParams {
+  firstName: string;
+  /** 'grass-fed' | 'grain-finished' | 'Wagyu' */
+  programLabel: string;
+  /** 'whole' | 'half' | 'quarter', or null when they signed up for any size. */
+  sizeLabel: string | null;
+  butcherDateLabel: string;
+  pricePerLb: number;
+  /** Null when size is 'any' — the card then skips deposit/take-home lines. */
+  deposit: number | null;
+  takeHome: string | null;
+  /** e.g. "2 wholes, 4 halves, or 8 quarters" */
+  spotsLabel: string;
+  /** e.g. "Friday, December 19 at 2:15 PM" (Mountain) */
+  deadlineLabel: string;
+  startLink: string;
+}
+
+export const waitlistDrop: EmailTemplate<WaitlistDropParams> = {
+  label: 'Waitlist drop (first access)',
+  when: 'When Grant approves a waitlist wave for a new butcher date — before the date is announced anywhere else.',
+  subject: (p) => `A ${p.programLabel} butcher date just opened — you're first in line`,
+  preheader: (p) =>
+    `You were on our waitlist${p.sizeLabel ? ` for a ${p.sizeLabel}` : ''}. 48-hour head start before anyone else hears.`,
+  content: (p) => `
+    <table role="presentation" style="margin: 0 0 20px;">
+      <tr>
+        <td style="background: #fff7ed; border: 1px solid #fed7aa; border-radius: 999px; padding: 6px 14px;">
+          <span style="color: #E85D24; font-size: 11px; font-weight: bold; letter-spacing: 1.5px; font-family: Arial, sans-serif;">
+            WAITLIST FIRST ACCESS &nbsp;·&nbsp; 48 HOURS
+          </span>
+        </td>
+      </tr>
+    </table>
+    ${para(`Hi ${p.firstName},`)}
+    ${para(
+      `Good news! A butcher date for <strong>${p.programLabel} beef</strong> just went on the calendar: <strong style="color:#1A3D2B;">${p.butcherDateLabel}</strong>.`
+    )}
+    ${para(
+      `You were on our waitlist${p.sizeLabel ? ` for a <strong>${p.sizeLabel}</strong>` : ''}, so you're hearing about it first. This date isn't on the website yet &mdash; our waitlist gets a <strong>48-hour head start</strong> before we announce it to anyone else.`
+    )}
+    ${para(
+      'Still interested? Your reservation link is below. It&rsquo;s personal to you &mdash; your info is already filled in. Pick your share, sign the buyer&rsquo;s agreement, and put down the deposit, and the spot is yours.'
+    )}
+    ${ctaButton("YES — I'M STILL INTERESTED →", p.startLink)}
+    ${orderCard([
+      { label: 'Butcher Date', value: p.butcherDateLabel },
+      { label: 'What you signed up for', value: `${p.programLabel}${p.sizeLabel ? ` · ${p.sizeLabel}` : ''}` },
+      { label: 'Price', value: `${money(p.pricePerLb)}/lb hanging weight` },
+      ...(p.deposit ? [{ label: 'Deposit to lock it in', value: money(p.deposit) }] : []),
+      ...(p.takeHome ? [{ label: 'Take-home', value: p.takeHome }] : []),
+    ])}
+    ${para(
+      `<strong style="color:#E85D24;">Your head start ends ${p.deadlineLabel}.</strong> After that, the date opens to everyone &mdash; first come, first served. Room on this date: <strong>${p.spotsLabel}</strong>. When they&rsquo;re spoken for, they&rsquo;re gone &mdash; every one comes off a real animal we raised here on the ranch.`
+    )}
+    ${para(
+      '<span style="color:#6B7280;font-size:14px;">Not this time? No problem at all &mdash; just ignore this email and you&rsquo;ll stay right where you are on the list for the next date.</span>'
+    )}
+    ${fineprint(`Questions? Reply to this email, or call or text the ranch at ${PHONE}.`)}
+  `,
+  sample: {
+    firstName: 'Tim',
+    programLabel: 'grass-fed',
+    sizeLabel: 'half',
+    butcherDateLabel: 'Thursday, March 5',
+    pricePerLb: 8.5,
+    deposit: 500,
+    takeHome: '~165–195 lbs of boxed beef',
+    spotsLabel: '2 wholes, 4 halves, or 8 quarters',
+    deadlineLabel: 'Saturday, March 1 at 2:00 PM',
+    startLink: 'https://www.legacylandandcattleco.com/start/sample',
+  },
+};
+
 // ─── Registry, for the admin preview ────────────────────────────────────────
 /**
  * Every customer-facing email, keyed by the id the preview uses. Adding a
@@ -881,6 +958,7 @@ export const EMAIL_TEMPLATES: Record<string, EmailTemplate<any>> = {
   lost_cart: lostCart,
   returning_link: returningLink,
   waitlist_confirmation: waitlistConfirmation,
+  waitlist_drop: waitlistDrop,
 };
 
 /** Renders a template with its sample data, for the admin preview. */

@@ -31,6 +31,9 @@ import {
   reschedulePickup,
   pickupLink,
   checkSmsDelivery,
+  previewWaitlistWave,
+  notifyWaitlist,
+  publishButcherDate,
 } from '@/lib/agent-ops';
 
 /**
@@ -84,6 +87,8 @@ export const WRITE_TOOLS = new Set([
   'create_customer',
   'schedule_pickup',
   'reschedule_pickup',
+  'notify_waitlist',
+  'publish_butcher_date',
 ]);
 
 /** Every session-scoped tool takes the customer the same way. */
@@ -136,7 +141,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: 'create_butcher_date',
     description:
-      'WRITE — requires Grant’s approval. Creates a new butcher date (an animals row) that immediately goes on sale on the portal. Price per lb comes from the pricing matrix unless given explicitly.',
+      'WRITE — requires Grant’s approval. Creates a new butcher date (an animals row). With quiet: true it stays OFF the website (bookable only through personal start links) so the waitlist gets its head start — recommend quiet when waitlist entries match. Without quiet it goes on sale on the portal immediately. Price per lb comes from the pricing matrix unless given explicitly.',
     input_schema: {
       type: 'object',
       properties: {
@@ -145,8 +150,52 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
         total_animals: { type: 'number', description: 'How many animals (1 = 1 whole = 2 halves = 4 quarters)' },
         price_per_lb: { type: 'number', description: 'Optional; defaults to the animal-type price already in use' },
         estimated_ready_date: { type: 'string', description: 'Optional YYYY-MM-DD; defaults to 3 weeks after butcher date' },
+        quiet: { type: 'boolean', description: 'true = quiet launch: hidden from the website until publish_butcher_date; the waitlist hears first' },
       },
       required: ['butcher_date', 'animal_type', 'total_animals'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'preview_waitlist_wave',
+    description:
+      'READ — who hears about a butcher date next: the matching waitlist (program matches or "any", banned screened out) in signup order, with a suggested first wave sized to exactly the remaining capacity, who is still waiting after it, and who was already notified. Sends nothing. Run this, show Grant the names, and let him adjust the roster before proposing notify_waitlist.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        butcher_date: { type: 'string', description: 'YYYY-MM-DD' },
+        animal_type: { type: 'string', enum: ['grass_fed', 'grain_finished', 'wagyu'], description: 'Needed only when two programs share the date' },
+      },
+      required: ['butcher_date'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'notify_waitlist',
+    description:
+      'WRITE — requires Grant’s approval. Sends the chosen waitlist entries their 48-hour first-access invitation: a personal start link by text, and by email when we have a real address, with the approved waitlist-drop wording. Stamps each entry notified with a 48-hour window. Pass the exact entry_ids from preview_waitlist_wave that Grant approved — name every person in your message to him before he says YES.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        butcher_date: { type: 'string', description: 'YYYY-MM-DD of the date being offered' },
+        animal_type: { type: 'string', enum: ['grass_fed', 'grain_finished', 'wagyu'], description: 'Needed only when two programs share the date' },
+        entry_ids: { type: 'array', items: { type: 'string' }, description: 'Waitlist entry ids, from preview_waitlist_wave' },
+      },
+      required: ['butcher_date', 'entry_ids'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'publish_butcher_date',
+    description:
+      'WRITE — requires Grant’s approval. Ends a quiet launch: the butcher date appears on the website for everyone (homepage flips to RESERVE). Use when the waitlist head start is over or Grant says go public.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        butcher_date: { type: 'string', description: 'YYYY-MM-DD' },
+        animal_type: { type: 'string', enum: ['grass_fed', 'grain_finished', 'wagyu'], description: 'Needed only when two programs share the date' },
+      },
+      required: ['butcher_date'],
       additionalProperties: false,
     },
   },
@@ -678,7 +727,7 @@ async function statusReport(): Promise<Json> {
   const [{ data: animals }, { data: sessions }] = await Promise.all([
     supabase
       .from('animals')
-      .select('name, animal_type, butcher_date, total_animals, units_used, status')
+      .select('name, animal_type, butcher_date, total_animals, units_used, status, quiet')
       .neq('status', 'archived')
       .gte('butcher_date', today)
       .order('butcher_date'),
@@ -730,6 +779,7 @@ async function statusReport(): Promise<Json> {
     butcher_dates: (animals || []).map((a: any) => ({
       ...a,
       units_left: Number(a.total_animals) - Number(a.units_used),
+      ...(a.quiet ? { quiet_launch: 'NOT on the website — waitlist head start; publish_butcher_date makes it public' } : {}),
     })),
     reservations,
     needs_attention: reservations.filter(
@@ -789,7 +839,7 @@ async function capacity(): Promise<Json> {
   const supabase = getSupabaseAdmin();
   const { data: animals } = await supabase
     .from('animals')
-    .select('name, animal_type, butcher_date, total_animals, units_used, status, price_per_lb')
+    .select('name, animal_type, butcher_date, total_animals, units_used, status, price_per_lb, quiet')
     .neq('status', 'archived')
     .order('butcher_date');
 
@@ -835,6 +885,7 @@ async function createButcherDate(input: {
   total_animals: number;
   price_per_lb?: number;
   estimated_ready_date?: string;
+  quiet?: boolean;
 }): Promise<Json> {
   const supabase = getSupabaseAdmin();
 
@@ -876,13 +927,19 @@ async function createButcherDate(input: {
       total_animals: input.total_animals,
       units_used: 0,
       status: 'available',
+      quiet: !!input.quiet,
       ...(price ? { price_per_lb: price } : {}),
     })
-    .select('id, name, butcher_date, total_animals, price_per_lb')
+    .select('id, name, butcher_date, total_animals, price_per_lb, quiet')
     .single();
 
   if (error) return { error: error.message };
-  return { created: data, note: 'Live on the portal immediately.' };
+  return {
+    created: data,
+    note: input.quiet
+      ? 'QUIET LAUNCH: not on the website. Run preview_waitlist_wave to offer it to the waitlist first; publish_butcher_date makes it public.'
+      : 'Live on the portal immediately. If waitlist entries match, consider telling Grant they could have been offered first (quiet: true next time).',
+  };
 }
 
 async function adjustCapacity(input: {
@@ -963,6 +1020,12 @@ export async function executeTool(name: string, input: unknown): Promise<Json> {
         return await emailLog((input as { to?: string; limit?: number }) || {});
       case 'create_butcher_date':
         return await createButcherDate(input as Parameters<typeof createButcherDate>[0]);
+      case 'preview_waitlist_wave':
+        return await previewWaitlistWave(input as Parameters<typeof previewWaitlistWave>[0]);
+      case 'notify_waitlist':
+        return await notifyWaitlist(input as Parameters<typeof notifyWaitlist>[0]);
+      case 'publish_butcher_date':
+        return await publishButcherDate(input as Parameters<typeof publishButcherDate>[0]);
       case 'adjust_capacity':
         return await adjustCapacity(input as Parameters<typeof adjustCapacity>[0]);
       case 'update_persona':

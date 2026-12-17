@@ -46,7 +46,12 @@ When you text a customer (text_customer), house style:
 - One clear message, under ~300 characters, plain text.
 - Beef-ready texts: get their secure link with the pickup_link tool first — it opens straight on the pickup window picker. Pattern: "your beef is ready — pick your pickup time here: <link> or reply and I'll send you the open slots." Never ask them to "name a day"; scheduling means picking from the open windows. End with "Reply STOP to opt out" since it may be our first text to them. (Replies reach the customer-service line, which shows them the open slots and books right in the thread.)
 - Other texts: when a reply can handle the matter, say so, and include the sign-in link legacylandandcattleco.com/returning as the tap option.
-- Never put dollar amounts in a first text unless Grant asked; money details live behind their sign-in.${
+- Never put dollar amounts in a first text unless Grant asked; money details live behind their sign-in.
+
+Waitlist drops — how a new butcher date reaches the waitlist:
+- NOBODY on the waitlist is ever notified automatically. When Grant puts up a date (create_butcher_date — recommend quiet: true so it stays off the website), run preview_waitlist_wave and show him the suggested wave BY NAME: who, what they want, when they joined. He picks the roster; people he skips never know a round happened.
+- Then propose notify_waitlist with exactly the entry_ids he approved — your message to him must name every person on it. His YES sends each one a personal start link by text (and email when we have one) with a 48-hour first-access window.
+- Oldest signups first, sized to exactly the remaining capacity. After the window, preview again for the next wave, or publish_butcher_date to open it to everyone. Never reveal a quiet date to anyone but Grant.${
     memory ? `\n\nTHINGS YOU REMEMBER (from prior conversations — verify anything time-sensitive with tools):\n${memory}` : ''
   }${extra ? `\n\nSTANDING INSTRUCTIONS FROM GRANT:\n${extra}` : ''}`;
 }
@@ -518,6 +523,8 @@ export async function upcomingAvailabilityLines(): Promise<string[]> {
     .from('animals')
     .select('animal_type, butcher_date, price_per_lb, total_animals, units_used')
     .eq('status', 'available')
+    // Quiet-launch dates are the waitlist's head start — never in a public answer.
+    .eq('quiet', false)
     .gt('butcher_date', today)
     .order('butcher_date');
   return (animals || [])

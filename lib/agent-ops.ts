@@ -1081,6 +1081,316 @@ export async function createCustomer(input: {
   };
 }
 
+// ─── Waitlist drops (quiet launch, waves, 48-hour head start) ───────────────
+
+const PROGRAM_LABEL: Record<string, string> = {
+  grass_fed: 'grass-fed',
+  grain_finished: 'grain-finished',
+  wagyu: 'Wagyu',
+};
+const SIZE_UNITS: Record<string, number> = { whole: 1, half: 0.5, quarter: 0.25, any: 0.25 };
+const digitsOf = (v: unknown) => String(v || '').replace(/[^\d]/g, '').replace(/^1(?=\d{10}$)/, '');
+const isPlaceholderEmail = (e: string) =>
+  e.endsWith('@invite.legacylandandcattleco.com') || e.endsWith('@phone.legacylandandcattleco.com');
+
+/** The animals row a drop is about; errors are phrased for Rusty to relay. */
+async function resolveDropDate(butcher_date: string, animal_type?: string) {
+  const supabase = getSupabaseAdmin();
+  let q = supabase
+    .from('animals')
+    .select('id, animal_type, butcher_date, total_animals, units_used, quiet')
+    .eq('status', 'available')
+    .eq('butcher_date', butcher_date);
+  if (animal_type) q = q.eq('animal_type', animal_type);
+  const { data: rows } = await q;
+  if (!rows || rows.length === 0) {
+    return { error: `No open butcher date found on ${butcher_date}${animal_type ? ` for ${animal_type}` : ''}.` };
+  }
+  if (rows.length > 1) {
+    return {
+      error: `More than one program butchers on ${butcher_date} — pass animal_type.`,
+      candidates: rows.map((r) => r.animal_type),
+    };
+  }
+  const a = rows[0];
+  return { animal: a, remaining: Math.max(0, Number(a.total_animals) - Number(a.units_used)) };
+}
+
+/** Waiting entries that match a program, banned screened out, oldest first. */
+async function matchingWaitlist(program: string) {
+  const supabase = getSupabaseAdmin();
+  const [{ data: entries }, { data: banned }] = await Promise.all([
+    supabase
+      .from('waitlist')
+      .select('id, customer_name, email, phone, animal_type, size_preference, status, notified_at, expires_at, referral_source, created_at')
+      .in('status', ['waiting', 'notified'])
+      .order('created_at', { ascending: true }),
+    supabase.from('customers').select('email, phone').not('banned_at', 'is', null),
+  ]);
+  const bannedEmails = new Set((banned || []).map((c) => String(c.email || '').toLowerCase()));
+  const bannedPhones = new Set((banned || []).map((c) => digitsOf(c.phone)).filter((d) => d.length === 10));
+  return (entries || []).filter((e) => {
+    if (e.animal_type !== 'any' && e.animal_type !== program) return false;
+    const em = String(e.email || '').toLowerCase();
+    const ph = digitsOf(e.phone);
+    if (em && !isPlaceholderEmail(em) && bannedEmails.has(em)) return false;
+    if (ph.length === 10 && bannedPhones.has(ph)) return false;
+    return true;
+  });
+}
+
+function wantsLabel(e: { animal_type: string; size_preference: string }): string {
+  const type = e.animal_type === 'any' ? 'any type' : PROGRAM_LABEL[e.animal_type] || e.animal_type;
+  const size = e.size_preference === 'any' ? 'any size' : e.size_preference;
+  return `${type}, ${size}`;
+}
+
+/**
+ * Who hears about a butcher date, before anyone is told: the matching waitlist
+ * in signup order, with a suggested wave sized to exactly the remaining
+ * capacity. Nothing is sent — notify_waitlist (with Grant's YES) does that.
+ */
+export async function previewWaitlistWave(input: {
+  butcher_date: string;
+  animal_type?: string;
+}): Promise<Json> {
+  const resolved = await resolveDropDate(input.butcher_date, input.animal_type);
+  if (!resolved.animal) return { error: resolved.error, candidates: resolved.candidates };
+  const { animal, remaining } = resolved;
+  if (remaining <= 0) return { error: `${input.butcher_date} is fully claimed — nothing to offer.` };
+
+  const entries = await matchingWaitlist(animal.animal_type);
+  const waiting = entries.filter((e) => e.status === 'waiting');
+  const notified = entries.filter((e) => e.status === 'notified');
+
+  const wave: typeof waiting = [];
+  let used = 0;
+  for (const e of waiting) {
+    const units = SIZE_UNITS[e.size_preference] ?? 0.25;
+    if (used + units > remaining + 1e-9) continue;
+    used += units;
+    wave.push(e);
+  }
+
+  const describe = (e: (typeof entries)[number]) => ({
+    entry_id: e.id,
+    name: e.customer_name,
+    wants: wantsLabel(e),
+    phone: e.phone || null,
+    email: isPlaceholderEmail(String(e.email || '').toLowerCase()) ? null : e.email,
+    joined: String(e.created_at).slice(0, 10),
+  });
+
+  return {
+    butcher_date: animal.butcher_date,
+    program: animal.animal_type,
+    quiet: animal.quiet,
+    remaining_units: remaining,
+    suggested_wave: wave.map(describe),
+    still_waiting_after_wave: waiting.filter((e) => !wave.includes(e)).map(describe),
+    already_notified: notified.map((e) => ({
+      ...describe(e),
+      notified_at: e.notified_at,
+      head_start_ends: e.expires_at,
+    })),
+    note:
+      'To send the invitations, propose notify_waitlist with the chosen entry_ids — Grant approves the exact roster. ' +
+      (animal.quiet
+        ? 'This date is on quiet launch: not on the website until publish_butcher_date.'
+        : 'Heads up: this date is ALREADY public on the website — the head start is only a head start in messaging.'),
+  };
+}
+
+/**
+ * Sends the chosen waitlist entries their 48-hour first-access invitation:
+ * a personal start link by text (and email when we have a real one), the
+ * entry stamped notified/expires. Grant approved the exact roster via YES.
+ */
+export async function notifyWaitlist(input: {
+  butcher_date: string;
+  animal_type?: string;
+  entry_ids: string[];
+}): Promise<Json> {
+  const supabase = getSupabaseAdmin();
+  const resolved = await resolveDropDate(input.butcher_date, input.animal_type);
+  if (!resolved.animal) return { error: resolved.error, candidates: resolved.candidates };
+  const { animal, remaining } = resolved;
+  const ids = (input.entry_ids || []).slice(0, 25);
+  if (ids.length === 0) return { error: 'No entry_ids given — run preview_waitlist_wave first.' };
+
+  const { getConfig, getPricePerLb, getDepositAmount } = await import('@/lib/config');
+  const { build, waitlistDrop } = await import('@/lib/email-content');
+  const config = await getConfig();
+  const program = animal.animal_type;
+  const programLabel = PROGRAM_LABEL[program] || program;
+
+  const dateLabel = new Date(animal.butcher_date + 'T00:00:00').toLocaleDateString('en-US', {
+    weekday: 'long', month: 'long', day: 'numeric',
+  });
+  const deadline = new Date(Date.now() + 48 * 60 * 60 * 1000);
+  const deadlineLabel =
+    deadline.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'America/Denver' }) +
+    ' at ' +
+    deadline.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Denver' });
+  const spotsLabel = `${Math.floor(remaining)} whole${Math.floor(remaining) === 1 ? '' : 's'}, ${Math.floor(remaining / 0.5)} halves, or ${Math.floor(remaining / 0.25)} quarters`;
+
+  const BOXED: Record<string, string> = {
+    whole: '~325–390 lbs of boxed beef',
+    half: '~165–195 lbs of boxed beef',
+    quarter: '80–90 lbs of cuts, about half of it ground',
+  };
+
+  const sent: string[] = [];
+  const skipped: string[] = [];
+
+  for (const entryId of ids) {
+    const { data: entry } = await supabase
+      .from('waitlist')
+      .select('id, customer_name, email, phone, animal_type, size_preference, status, referral_source')
+      .eq('id', entryId)
+      .maybeSingle();
+    if (!entry) { skipped.push(`${entryId}: not found`); continue; }
+    if (entry.status !== 'waiting') { skipped.push(`${entry.customer_name}: already ${entry.status}`); continue; }
+    if (entry.animal_type !== 'any' && entry.animal_type !== program) {
+      skipped.push(`${entry.customer_name}: wants ${entry.animal_type}, this date is ${program}`);
+      continue;
+    }
+
+    const digits = digitsOf(entry.phone);
+    const rawEmail = String(entry.email || '').toLowerCase().trim();
+    const realEmail = rawEmail && !isPlaceholderEmail(rawEmail) ? rawEmail : '';
+    if (!digits && !realEmail) { skipped.push(`${entry.customer_name}: no phone or email on the entry`); continue; }
+
+    // Banned screen (entries can predate a ban).
+    const { customer: existing, facts, banned } = await (await import('@/lib/agent-core')).findCustomerByPhone(digits);
+    if (banned) { skipped.push(`${entry.customer_name}: not eligible`); continue; }
+    if (existing && facts) { skipped.push(`${entry.customer_name}: already a customer — use their reorder link instead`); continue; }
+
+    // Customer record for the fast-pass link (reuse a prospect; match email too).
+    let customerId = existing?.id || '';
+    if (!customerId && realEmail) {
+      const { data: byEmail } = await supabase
+        .from('customers').select('id, banned_at').eq('email', realEmail).is('archived_at', null).maybeSingle();
+      if (byEmail?.banned_at) { skipped.push(`${entry.customer_name}: not eligible`); continue; }
+      if (byEmail) customerId = byEmail.id;
+    }
+    if (!customerId) {
+      const prettyPhone = digits.length === 10 ? `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}` : '';
+      const { data: created, error: insertError } = await supabase
+        .from('customers')
+        .insert({
+          name: entry.customer_name,
+          phone: prettyPhone,
+          email: realEmail || `pending-${digits}@invite.legacylandandcattleco.com`,
+          address: '',
+          sms_consent: false,
+          referral_source: entry.referral_source || null,
+        })
+        .select('id')
+        .single();
+      if (insertError || !created) { skipped.push(`${entry.customer_name}: record failed (${insertError?.message})`); continue; }
+      customerId = created.id;
+    }
+
+    const link = `${PORTAL_URL}/start/${customerId}`;
+    const firstName = String(entry.customer_name).split(' ')[0];
+    const size = entry.size_preference;
+    const sized = size !== 'any';
+    const channels: string[] = [];
+
+    if (realEmail) {
+      try {
+        const resendKey = process.env.RESEND_API_KEY;
+        if (resendKey && resendKey !== 're_placeholder_set_in_vercel') {
+          const { Resend } = await import('resend');
+          const { subject, html } = build(waitlistDrop, {
+            firstName,
+            programLabel,
+            sizeLabel: sized ? size : null,
+            butcherDateLabel: dateLabel,
+            pricePerLb: sized ? getPricePerLb(config, size, program) : getPricePerLb(config, 'half', program),
+            deposit: sized ? getDepositAmount(config, size, false, program) : null,
+            takeHome: sized ? BOXED[size] : null,
+            spotsLabel,
+            deadlineLabel,
+            startLink: link,
+          });
+          const { error: mailError } = await new Resend(resendKey).emails.send({
+            from: 'Legacy Land & Cattle <orders@legacylandandcattleco.com>',
+            to: realEmail,
+            subject,
+            html,
+          });
+          if (!mailError) channels.push('email');
+        }
+      } catch (err) {
+        console.error('Waitlist drop email failed:', err);
+      }
+    }
+
+    if (digits.length === 10) {
+      const smsBody =
+        `Hi ${firstName}, it's Legacy Land & Cattle 🐂 Good news — a ${programLabel} butcher date just opened for ${dateLabel}, and you're on our waitlist${sized ? ` for a ${size}` : ''}. ` +
+        `You get a 48-hour head start before we announce it. Still interested? Here's your personal link — info's pre-filled, sign & deposit locks your spot: ${link}\n` +
+        `Not this time? No worries, you'll stay on the list. Reply STOP to opt out.`;
+      const texted = await textCustomer({ phone: digits, message: smsBody });
+      if (!(texted as { error?: string }).error) channels.push('text');
+    }
+
+    if (channels.length === 0) { skipped.push(`${entry.customer_name}: every send failed`); continue; }
+
+    await supabase
+      .from('waitlist')
+      .update({ status: 'notified', notified_at: new Date().toISOString(), expires_at: deadline.toISOString() })
+      .eq('id', entry.id);
+    sent.push(`${entry.customer_name} (${wantsLabel(entry)}) by ${channels.join(' + ')}`);
+  }
+
+  // Grant's record of the drop, by email like the other signup alerts.
+  try {
+    const resendKey = process.env.RESEND_API_KEY;
+    if (resendKey && resendKey !== 're_placeholder_set_in_vercel' && (sent.length || skipped.length)) {
+      const { Resend } = await import('resend');
+      await new Resend(resendKey).emails.send({
+        from: 'Legacy Land & Cattle <orders@legacylandandcattleco.com>',
+        to: 'grant@legacylandandcattleco.com',
+        subject: `Waitlist drop sent — ${programLabel} ${animal.butcher_date} (${sent.length} notified)`,
+        html: `<p><strong>Head start ends:</strong> ${deadlineLabel} (Mountain)</p>
+<p><strong>Notified:</strong></p><ul>${sent.map((s) => `<li>${s}</li>`).join('') || '<li>none</li>'}</ul>
+<p><strong>Skipped:</strong></p><ul>${skipped.map((s) => `<li>${s}</li>`).join('') || '<li>none</li>'}</ul>`,
+      });
+    }
+  } catch (err) {
+    console.error('Waitlist drop summary email failed:', err);
+  }
+
+  return {
+    notified: sent,
+    skipped,
+    head_start_ends: `${deadlineLabel} Mountain time`,
+    note: animal.quiet
+      ? 'The date stays off the website until publish_butcher_date — publish it when the head start ends.'
+      : 'This date is already public on the website.',
+  };
+}
+
+/** Ends the quiet launch: the date appears on the website for everyone. */
+export async function publishButcherDate(input: {
+  butcher_date: string;
+  animal_type?: string;
+}): Promise<Json> {
+  const resolved = await resolveDropDate(input.butcher_date, input.animal_type);
+  if (!resolved.animal) return { error: resolved.error, candidates: resolved.candidates };
+  if (!resolved.animal.quiet) return { error: `${input.butcher_date} is already public.` };
+  const supabase = getSupabaseAdmin();
+  const { error } = await supabase.from('animals').update({ quiet: false }).eq('id', resolved.animal.id);
+  if (error) return { error: error.message };
+  return {
+    published: `${PROGRAM_LABEL[resolved.animal.animal_type] || resolved.animal.animal_type}, ${resolved.animal.butcher_date}`,
+    note: 'Now on the website for everyone — homepage flips to RESERVE automatically.',
+  };
+}
+
 // ─── Customer text threads ──────────────────────────────────────────────────
 
 /** Recent customer-facing SMS exchanges, newest first, names resolved. */
