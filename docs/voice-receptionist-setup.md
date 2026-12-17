@@ -134,6 +134,24 @@ portal 9730b63, agent version agtvrsn_9101ma2ff4h4ew99a9jbfet805k8):**
   real caller id — exercised by the Stage 3/4 live phone tests, not the
   browser widget.
 
+**Returning-caller reorder + quarter yield fix (2026-12-17, admin 86d5655,
+portal afc733f, agent version agtvrsn_2101ma2geag0ed3tk8wdawvwvfyx):**
+- send_start_link now serves RETURNING customers too: refreshes their
+  latest order's access token (ensureAccessToken, ≥30 days) and sends
+  `/api/token/<t>?to=reorder` — the portal's token route learned the
+  `reorder` destination. One tap, signed in, "Same as last time" seeds the
+  whole funnel (size, program, name, address, pricing acknowledgment), so
+  only the buyer's agreement + deposit remain. Taylor knows their last
+  order from lookup facts and offers it by name. Security: the signed link
+  only goes to the phone that called or the EMAIL ON FILE (never an address
+  the caller dictates; invite-placeholder emails are refused → use text).
+- Quarter yield corrected EVERYWHERE to Grant's number: 80–90 lbs of cuts,
+  about half ground (40–45 one-lb packs). Fixed: Taylor's prompt, the
+  webhook pricing lines, portal /quarter page (table total + meta), FAQ,
+  homepage boxed estimates (BOXED_RANGE in shown-data), cut-sheet invite
+  email, QUARTER_YIELD/QUARTER_STATS. Whole/half unchanged (325–390 /
+  165–195 boxed).
+
 ## Stage 2 — Voice + greeting pick (Grant + Claude, ~15 min)
 
 - [ ] Claude lines up 2–3 candidate voices; Grant listens (browser test
